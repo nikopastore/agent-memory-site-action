@@ -1,0 +1,139 @@
+name: 'Build agent-memory-site'
+description: 'Compile a Markdown vault into a static agent-memory bundle (HTML + chunks.jsonl + llms.txt + AGENTS.md) and optionally deploy to GitHub Pages.'
+author: 'nikopastore'
+branding:
+  icon: 'database'
+  color: 'blue'
+
+inputs:
+  source:
+    description: 'Vault directory containing Markdown notes.'
+    required: false
+    default: './memory'
+  out:
+    description: 'Output directory.'
+    required: false
+    default: './site'
+  mode:
+    description: 'Build mode: private | public | redacted.'
+    required: false
+    default: 'public'
+  base-url:
+    description: 'Canonical URL of the published site. Defaults to the repo Pages URL.'
+    required: false
+    default: ''
+  version:
+    description: 'agent-memory-site version to install (e.g. "latest", "0.3.1", "next").'
+    required: false
+    default: 'latest'
+  strict-validate:
+    description: 'Run validate --strict before build.'
+    required: false
+    default: 'true'
+  publish-check:
+    description: 'Run publish-check after build.'
+    required: false
+    default: 'true'
+  deploy-to-pages:
+    description: 'Upload + deploy the built site to GitHub Pages.'
+    required: false
+    default: 'false'
+  working-directory:
+    description: 'Working directory (for monorepos).'
+    required: false
+    default: '.'
+
+outputs:
+  notes:
+    description: 'Number of notes parsed.'
+    value: ${{ steps.build.outputs.notes }}
+  chunks:
+    description: 'Number of retrieval chunks emitted.'
+    value: ${{ steps.build.outputs.chunks }}
+  out:
+    description: 'Absolute path of the build output.'
+    value: ${{ steps.build.outputs.out }}
+  version:
+    description: 'Installed agent-memory-site version.'
+    value: ${{ steps.setup.outputs.version }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Install agent-memory-site
+      id: setup
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        npm i -g agent-memory-site@${{ inputs.version }}
+        installed_version=$(agent-memory --version)
+        echo "version=$installed_version" >> "$GITHUB_OUTPUT"
+        echo "::notice title=agent-memory-site::Installed $installed_version"
+
+    - name: Validate vault
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ "${{ inputs.strict-validate }}" = "true" ]; then
+          agent-memory validate --source "${{ inputs.source }}" --strict
+        else
+          agent-memory validate --source "${{ inputs.source }}" || true
+        fi
+
+    - name: Resolve base URL
+      id: base
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if [ -n "${{ inputs.base-url }}" ]; then
+          echo "url=${{ inputs.base-url }}" >> "$GITHUB_OUTPUT"
+        else
+          owner=$(echo "$GITHUB_REPOSITORY" | cut -d'/' -f1 | tr '[:upper:]' '[:lower:]')
+          repo=$(echo "$GITHUB_REPOSITORY" | cut -d'/' -f2)
+          echo "url=https://${owner}.github.io/${repo}" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build site
+      id: build
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        agent-memory build \
+          --source "${{ inputs.source }}" \
+          --out "${{ inputs.out }}" \
+          --mode "${{ inputs.mode }}" \
+          --base-url "${{ steps.base.outputs.url }}" \
+          --force
+        if [ -f "${{ inputs.out }}/manifest.json" ]; then
+          notes=$(node -p "JSON.parse(require('fs').readFileSync('${{ inputs.out }}/manifest.json','utf8')).count || 0")
+          chunks=$(node -p "JSON.parse(require('fs').readFileSync('${{ inputs.out }}/manifest.json','utf8')).chunks || 0")
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          echo "chunks=$chunks" >> "$GITHUB_OUTPUT"
+        fi
+        out_abs=$(realpath "${{ inputs.out }}")
+        echo "out=$out_abs" >> "$GITHUB_OUTPUT"
+
+    - name: Publish-check
+      if: inputs.publish-check == 'true' && (inputs.mode == 'public' || inputs.mode == 'redacted')
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: agent-memory publish-check --source "${{ inputs.source }}" --out "${{ inputs.out }}"
+
+    - name: Configure Pages
+      if: inputs.deploy-to-pages == 'true'
+      uses: actions/configure-pages@v5
+
+    - name: Upload Pages artifact
+      if: inputs.deploy-to-pages == 'true'
+      uses: actions/upload-pages-artifact@v3
+      with:
+        path: ${{ inputs.working-directory }}/${{ inputs.out }}
+
+    - name: Deploy to Pages
+      if: inputs.deploy-to-pages == 'true'
+      uses: actions/deploy-pages@v4
