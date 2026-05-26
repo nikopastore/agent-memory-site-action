@@ -1,5 +1,5 @@
 name: 'Build agent-memory-site'
-description: 'Compile a Markdown vault into a static agent-memory bundle (HTML + chunks.jsonl + llms.txt + AGENTS.md) and optionally deploy to GitHub Pages.'
+description: 'Compile a Markdown vault into a portable agent memory: HTML + JSONL + MCP + llms.txt. Optional GitHub Pages deploy.'
 author: 'nikopastore'
 branding:
   icon: 'database'
